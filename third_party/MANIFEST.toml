@@ -1,0 +1,67 @@
+generated_at = "2026-03-20"
+
+[[dependency]]
+name = "speexdsp"
+canonical_source_type = "release-archive"
+upstream_url = "https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz"
+version = "1.2.1"
+retrieved_at = "2026-03-20"
+archive_sha256 = "8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d"
+local_destination = "third_party/speexdsp"
+license_files = ["licenses/COPYING"]
+imported_paths = [
+  "include/speex/speex_resampler.h",
+  "libspeexdsp/arch.h",
+  "libspeexdsp/resample.c",
+]
+
+[[dependency]]
+name = "webrtc_vad"
+canonical_source_type = "git-commit-archive"
+upstream_url = "https://webrtc.googlesource.com/src/+archive/2877e294271db8509764d8d291346c80e9edfd9d.tar.gz"
+commit = "2877e294271db8509764d8d291346c80e9edfd9d"
+retrieved_at = "2026-03-20"
+exported_tree_sha256 = "c282ee8be15c2ddfff5d16682d66f6ba153a6e9b2bb27d7f3f9898581302651c"
+local_destination = "third_party/webrtc_vad"
+license_files = [
+  "licenses/AUTHORS",
+  "licenses/LICENSE",
+  "licenses/PATENTS",
+  "licenses/spl_sqrt_floor.LICENSE",
+]
+imported_paths = [
+  "common_audio/signal_processing/complex_bit_reverse.c",
+  "common_audio/signal_processing/complex_fft.c",
+  "common_audio/signal_processing/complex_fft_tables.h",
+  "common_audio/signal_processing/cross_correlation.c",
+  "common_audio/signal_processing/division_operations.c",
+  "common_audio/signal_processing/downsample_fast.c",
+  "common_audio/signal_processing/energy.c",
+  "common_audio/signal_processing/get_scaling_square.c",
+  "common_audio/signal_processing/include/real_fft.h",
+  "common_audio/signal_processing/include/signal_processing_library.h",
+  "common_audio/signal_processing/include/spl_inl.h",
+  "common_audio/signal_processing/min_max_operations.c",
+  "common_audio/signal_processing/real_fft.c",
+  "common_audio/signal_processing/resample_48khz.c",
+  "common_audio/signal_processing/resample_by_2_internal.c",
+  "common_audio/signal_processing/resample_by_2_internal.h",
+  "common_audio/signal_processing/resample_fractional.c",
+  "common_audio/signal_processing/spl_init.c",
+  "common_audio/signal_processing/spl_inl.c",
+  "common_audio/signal_processing/vector_scaling_operations.c",
+  "common_audio/third_party/spl_sqrt_floor/spl_sqrt_floor.c",
+  "common_audio/third_party/spl_sqrt_floor/spl_sqrt_floor.h",
+  "common_audio/vad/include/webrtc_vad.h",
+  "common_audio/vad/vad_core.c",
+  "common_audio/vad/vad_core.h",
+  "common_audio/vad/vad_filterbank.c",
+  "common_audio/vad/vad_filterbank.h",
+  "common_audio/vad/vad_gmm.c",
+  "common_audio/vad/vad_gmm.h",
+  "common_audio/vad/vad_sp.c",
+  "common_audio/vad/vad_sp.h",
+  "common_audio/vad/webrtc_vad.c",
+  "rtc_base/compile_assert_c.h",
+  "rtc_base/system/arch.h",
+]
