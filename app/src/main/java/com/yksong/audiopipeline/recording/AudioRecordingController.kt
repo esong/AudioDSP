@@ -11,24 +11,32 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class AudioRecordingController(
     context: Context,
     private val onBufferResult: (BufferResultEntry) -> Unit,
     private val onStatusChanged: (RecordingStatus) -> Unit,
     private val audioRecordFactory: AudioRecordFactory = DefaultAudioRecordFactory(context.applicationContext),
+    private val speechDetectionPipelineFactory: SpeechDetectionPipelineFactory = DefaultSpeechDetectionPipelineFactory,
     private val clock: () -> LocalTime = { LocalTime.now() },
+    private val statusPoster: StatusPoster = MainThreadStatusPoster,
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor(),
 ) {
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val isRecording = AtomicBoolean(false)
+    private val cleanupHandled = AtomicBoolean(false)
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
     private val aggregator = OneSecondPcmBufferAggregator(audioRecordFactory.sampleRateHz)
+    private val recordingLoopRunnable = AtomicReference<Runnable?>(null)
     private var bufferIndex = 0
 
     @Volatile
-    private var audioRecord: AudioRecord? = null
+    private var audioRecord: AudioInputRecorder? = null
+
+    @Volatile
+    private var speechDetectionPipeline: SpeechDetectionPipeline? = null
 
     @Volatile
     private var stopStatus: RecordingStatus = RecordingStatus.Stopped
@@ -40,27 +48,69 @@ class AudioRecordingController(
         bufferIndex = 0
         aggregator.reset()
         stopStatus = RecordingStatus.Stopped
+        cleanupHandled.set(false)
+        recordingLoopRunnable.set(null)
+
+        val pipeline = try {
+            speechDetectionPipelineFactory.create(audioRecordFactory.sampleRateHz)
+        } catch (error: IllegalStateException) {
+            isRecording.set(false)
+            postStatus(RecordingStatus.Error(error.message ?: "Unable to initialize audio pipeline."))
+            return
+        } catch (error: RuntimeException) {
+            isRecording.set(false)
+            postStatus(RecordingStatus.Error(error.message ?: "Unable to initialize audio pipeline."))
+            return
+        }
 
         val recorder = try {
             audioRecordFactory.create()
         } catch (error: IllegalStateException) {
+            pipeline.close()
+            isRecording.set(false)
+            postStatus(RecordingStatus.Error(error.message ?: "Unable to initialize recorder."))
+            return
+        } catch (error: RuntimeException) {
+            pipeline.close()
             isRecording.set(false)
             postStatus(RecordingStatus.Error(error.message ?: "Unable to initialize recorder."))
             return
         }
 
+        speechDetectionPipeline = pipeline
         audioRecord = recorder
-        recorder.startRecording()
-        executor.execute {
-            runRecordingLoop(recorder)
+        try {
+            val loopRunnable = Runnable {
+                runRecordingLoop(recorder, pipeline)
+            }
+            recordingLoopRunnable.set(loopRunnable)
+            recorder.startRecording()
+            executor.execute(loopRunnable)
+        } catch (error: IllegalStateException) {
+            handleStartFailure(
+                recorder = recorder,
+                pipeline = pipeline,
+                message = error.message ?: "Unable to start recorder.",
+            )
+        } catch (error: RejectedExecutionException) {
+            handleStartFailure(
+                recorder = recorder,
+                pipeline = pipeline,
+                message = error.message ?: "Unable to start recorder.",
+            )
+        } catch (error: RuntimeException) {
+            handleStartFailure(
+                recorder = recorder,
+                pipeline = pipeline,
+                message = error.message ?: "Unable to start recorder.",
+            )
         }
     }
 
     fun stop(status: RecordingStatus = RecordingStatus.Stopped) {
         stopStatus = status
         if (!isRecording.getAndSet(false)) {
-            releaseRecorder()
-            postStatus(status)
+            finalizeCleanup(status)
             return
         }
         audioRecord?.runCatching {
@@ -70,13 +120,20 @@ class AudioRecordingController(
         }
     }
 
-    fun release() {
-        stop()
-        executor.shutdownNow()
+    fun release(status: RecordingStatus = RecordingStatus.Stopped) {
+        stop(status)
+        val pendingTasks = executor.shutdownNow()
+        val loopRunnable = recordingLoopRunnable.get()
+        if (loopRunnable != null && pendingTasks.any { it === loopRunnable }) {
+            finalizeCleanup(status)
+        }
     }
 
     @SuppressLint("MissingPermission")
-    private fun runRecordingLoop(recorder: AudioRecord) {
+    private fun runRecordingLoop(
+        recorder: AudioInputRecorder,
+        pipeline: SpeechDetectionPipeline,
+    ) {
         val readBuffer = ShortArray(audioRecordFactory.readChunkSize)
         try {
             while (isRecording.get()) {
@@ -85,12 +142,13 @@ class AudioRecordingController(
                     readCount > 0 -> {
                         val completedBuffers = aggregator.append(readBuffer, readCount)
                         for (buffer in completedBuffers) {
-                            val analysis = VadStubAnalyzer.analyze(buffer)
+                            val analysis = pipeline.process(buffer)
                             val entry = BufferResultEntry(
                                 bufferIndex = ++bufferIndex,
                                 capturedAt = clock().format(timeFormatter),
-                                vadTriggered = analysis.triggered,
-                                amplitudeLevel = analysis.amplitudeLevel,
+                                vadTriggered = analysis.hasSpeech,
+                                speechFrameCount = analysis.speechFrameCount,
+                                resampledSampleCount = analysis.resampledSampleCount,
                             )
                             postResult(entry)
                         }
@@ -107,10 +165,32 @@ class AudioRecordingController(
             stopStatus = RecordingStatus.Error(error.message ?: "Recorder failed.")
             isRecording.set(false)
         } finally {
-            aggregator.reset()
-            releaseRecorder()
-            postStatus(stopStatus)
+            finalizeCleanup(stopStatus)
         }
+    }
+
+    private fun handleStartFailure(
+        recorder: AudioInputRecorder,
+        pipeline: SpeechDetectionPipeline,
+        message: String,
+    ) {
+        isRecording.set(false)
+        recorder.runCatching {
+            if (recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                stop()
+            }
+        }
+        recorder.runCatching {
+            release()
+        }
+        pipeline.runCatching {
+            close()
+        }
+        audioRecord = null
+        speechDetectionPipeline = null
+        recordingLoopRunnable.set(null)
+        cleanupHandled.set(true)
+        postStatus(RecordingStatus.Error(message))
     }
 
     private fun releaseRecorder() {
@@ -120,24 +200,70 @@ class AudioRecordingController(
         audioRecord = null
     }
 
+    private fun releasePipeline() {
+        speechDetectionPipeline?.runCatching {
+            close()
+        }
+        speechDetectionPipeline = null
+    }
+
+    private fun finalizeCleanup(status: RecordingStatus) {
+        if (!cleanupHandled.compareAndSet(false, true)) {
+            return
+        }
+        aggregator.reset()
+        releaseRecorder()
+        releasePipeline()
+        recordingLoopRunnable.set(null)
+        postStatus(status)
+    }
+
     private fun postResult(entry: BufferResultEntry) {
-        mainHandler.post {
+        statusPoster.post {
             onBufferResult(entry)
         }
     }
 
     private fun postStatus(status: RecordingStatus) {
-        mainHandler.post {
+        statusPoster.post {
             onStatusChanged(status)
         }
     }
+}
+
+fun interface StatusPoster {
+    fun post(block: () -> Unit)
+}
+
+object MainThreadStatusPoster : StatusPoster {
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    override fun post(block: () -> Unit) {
+        mainHandler.post(block)
+    }
+}
+
+interface AudioInputRecorder {
+    val recordingState: Int
+
+    fun startRecording()
+
+    fun read(
+        audioData: ShortArray,
+        offsetInShorts: Int,
+        sizeInShorts: Int,
+    ): Int
+
+    fun stop()
+
+    fun release()
 }
 
 interface AudioRecordFactory {
     val sampleRateHz: Int
     val readChunkSize: Int
 
-    fun create(): AudioRecord
+    fun create(): AudioInputRecorder
 }
 
 class DefaultAudioRecordFactory(
@@ -147,7 +273,7 @@ class DefaultAudioRecordFactory(
 
     override val readChunkSize: Int = sampleRateHz / 4
 
-    override fun create(): AudioRecord {
+    override fun create(): AudioInputRecorder {
         val minBufferSize = AudioRecord.getMinBufferSize(
             sampleRateHz,
             AudioFormat.CHANNEL_IN_MONO,
@@ -166,6 +292,31 @@ class DefaultAudioRecordFactory(
             "AudioRecord failed to initialize."
         }
 
-        return recorder
+        return PlatformAudioInputRecorder(recorder)
+    }
+}
+
+private class PlatformAudioInputRecorder(
+    private val delegate: AudioRecord,
+) : AudioInputRecorder {
+    override val recordingState: Int
+        get() = delegate.recordingState
+
+    override fun startRecording() {
+        delegate.startRecording()
+    }
+
+    override fun read(
+        audioData: ShortArray,
+        offsetInShorts: Int,
+        sizeInShorts: Int,
+    ): Int = delegate.read(audioData, offsetInShorts, sizeInShorts)
+
+    override fun stop() {
+        delegate.stop()
+    }
+
+    override fun release() {
+        delegate.release()
     }
 }

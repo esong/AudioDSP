@@ -2,8 +2,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <limits>
-#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -91,14 +89,6 @@ SpeexResamplerState* CreateResampler(int input_sample_rate_hz,
   return state;
 }
 
-void ResetResampler(SpeexResamplerState* state) {
-  if (state == nullptr) {
-    return;
-  }
-  speex_resampler_reset_mem(state);
-  speex_resampler_skip_zeros(state);
-}
-
 void DestroyResampler(SpeexResamplerState* state) {
   if (state != nullptr) {
     speex_resampler_destroy(state);
@@ -127,19 +117,26 @@ struct AudioPipelineSession::Impl {
   Impl(int input_sample_rate_hz_in,
        int output_sample_rate_hz_in,
        int vad_mode_in,
-       int vad_frame_duration_ms_in)
+       int vad_frame_duration_ms_in,
+       int min_speech_duration_ms_in)
       : input_sample_rate_hz(input_sample_rate_hz_in),
         output_sample_rate_hz(output_sample_rate_hz_in),
         vad_mode(vad_mode_in),
-        vad_frame_duration_ms(vad_frame_duration_ms_in),
         vad_frame_sample_count(
             static_cast<size_t>(kVadWorkingSampleRateHz *
                                 vad_frame_duration_ms_in / 1000)),
+        required_speech_frame_count(
+            static_cast<int>((min_speech_duration_ms_in +
+                              vad_frame_duration_ms_in - 1) /
+                             vad_frame_duration_ms_in)),
         output_resampler(
             CreateResampler(input_sample_rate_hz_in, output_sample_rate_hz_in)),
         vad_resampler(
             CreateResampler(input_sample_rate_hz_in, kVadWorkingSampleRateHz)),
         vad(CreateVad(vad_mode_in)) {
+    if (min_speech_duration_ms_in <= 0) {
+      throw std::invalid_argument("minSpeechDurationMs must be positive");
+    }
     if (WebRtcVad_ValidRateAndFrameLength(kVadWorkingSampleRateHz,
                                           vad_frame_sample_count) != 0) {
       throw std::invalid_argument("Unsupported VAD frame duration");
@@ -154,9 +151,9 @@ struct AudioPipelineSession::Impl {
     }
   }
 
-  AudioPipelineChunkResultNative Process(const int16_t* input_samples,
-                                         size_t input_sample_count) {
-    AudioPipelineChunkResultNative result;
+  AudioChunkResultNative ProcessAndDetect(const int16_t* input_samples,
+                                          size_t input_sample_count) {
+    AudioChunkResultNative result;
     result.resampled_output = ResampleChunk(output_resampler, input_samples,
                                             input_sample_count,
                                             input_sample_rate_hz,
@@ -173,61 +170,50 @@ struct AudioPipelineSession::Impl {
       if (vad_value < 0) {
         throw std::runtime_error("WebRtcVad_Process failed");
       }
-      result.vad_frames.push_back(
-          AudioPipelineVadFrame{next_frame_index++, vad_value == 1});
+      if (vad_value == 1) {
+        ++result.speech_frame_count;
+      }
       vad_buffer.erase(vad_buffer.begin(),
                        vad_buffer.begin() +
                            static_cast<std::ptrdiff_t>(vad_frame_sample_count));
     }
 
-    return result;
-  }
-
-  AudioPipelineChunkResultNative Flush() {
-    AudioPipelineChunkResultNative result;
-    result.discarded_trailing_input_samples =
-        static_cast<int>(std::min<size_t>(
-            vad_buffer.size(), static_cast<size_t>(std::numeric_limits<int>::max())));
-    vad_buffer.clear();
-    ResetResampler(output_resampler);
-    ResetResampler(vad_resampler);
-    if (WebRtcVad_Init(vad) != 0 || WebRtcVad_set_mode(vad, vad_mode) != 0) {
-      throw std::runtime_error("Failed to reset WebRTC VAD");
-    }
+    // Chunk-level gating is based only on speech frames observed while
+    // processing this chunk. The carry-over sample buffer above exists only
+    // to complete partial VAD frames across chunk boundaries.
+    result.has_speech =
+        result.speech_frame_count >= required_speech_frame_count;
     return result;
   }
 
   int input_sample_rate_hz;
   int output_sample_rate_hz;
   int vad_mode;
-  int vad_frame_duration_ms;
   size_t vad_frame_sample_count;
+  int required_speech_frame_count;
   SpeexResamplerState* output_resampler = nullptr;
   SpeexResamplerState* vad_resampler = nullptr;
   VadInst* vad = nullptr;
   std::vector<int16_t> vad_buffer;
-  int64_t next_frame_index = 0;
 };
 
 AudioPipelineSession::AudioPipelineSession(int input_sample_rate_hz,
                                            int output_sample_rate_hz,
                                            int vad_mode,
-                                           int vad_frame_duration_ms)
+                                           int vad_frame_duration_ms,
+                                           int min_speech_duration_ms)
     : impl_(new Impl(input_sample_rate_hz,
                      output_sample_rate_hz,
                      vad_mode,
-                     vad_frame_duration_ms)) {}
+                     vad_frame_duration_ms,
+                     min_speech_duration_ms)) {}
 
 AudioPipelineSession::~AudioPipelineSession() {
   delete impl_;
 }
 
-AudioPipelineChunkResultNative AudioPipelineSession::Process(
+AudioChunkResultNative AudioPipelineSession::ProcessAndDetect(
     const int16_t* input_samples,
     size_t input_sample_count) {
-  return impl_->Process(input_samples, input_sample_count);
-}
-
-AudioPipelineChunkResultNative AudioPipelineSession::Flush() {
-  return impl_->Flush();
+  return impl_->ProcessAndDetect(input_samples, input_sample_count);
 }

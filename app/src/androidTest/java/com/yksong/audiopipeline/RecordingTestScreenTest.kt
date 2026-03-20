@@ -1,5 +1,8 @@
 package com.yksong.audiopipeline
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -41,7 +44,8 @@ class RecordingTestScreenTest {
                             bufferIndex = 1,
                             capturedAt = "12:34:56",
                             vadTriggered = true,
-                            amplitudeLevel = 1800,
+                            speechFrameCount = 4,
+                            resampledSampleCount = 16_000,
                         ),
                     ),
                 ),
@@ -53,6 +57,43 @@ class RecordingTestScreenTest {
         composeRule.onNodeWithText("Stop recording").assertIsDisplayed()
         composeRule.onNodeWithText("Buffer 1").assertIsDisplayed()
         composeRule.onNodeWithText("VAD triggered").assertIsDisplayed()
+        composeRule.onNodeWithText("Speech frames: 4").assertIsDisplayed()
         composeRule.onNodeWithText("12:34:56").assertIsDisplayed()
     }
+
+    @Test
+    fun idleResultsListAutoScrollsToLatestEntry() {
+        var uiState by mutableStateOf(
+            RecordingUiState(
+                hasPermission = true,
+                status = RecordingStatus.Recording,
+                results = (1..20).map(::bufferEntry),
+            ),
+        )
+
+        composeRule.setContent {
+            RecordingTestScreen(
+                uiState = uiState,
+                onRequestPermission = {},
+                onToggleRecording = {},
+                autoScrollIdleMillis = 0L,
+            )
+        }
+
+        composeRule.onNodeWithText("Buffer 20").assertIsDisplayed()
+        composeRule.runOnIdle {
+            uiState = uiState.copy(results = uiState.results + bufferEntry(21))
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Buffer 21").assertIsDisplayed()
+    }
+
+    private fun bufferEntry(index: Int) = BufferResultEntry(
+        bufferIndex = index,
+        capturedAt = "12:34:${index.toString().padStart(2, '0')}",
+        vadTriggered = index % 2 == 0,
+        speechFrameCount = 4,
+        resampledSampleCount = 16_000,
+    )
 }

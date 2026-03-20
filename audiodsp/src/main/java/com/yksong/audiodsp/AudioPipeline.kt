@@ -11,6 +11,7 @@ data class AudioPipelineConfig(
     val channelCount: Int = 1,
     val vadMode: VadMode = VadMode.BALANCED,
     val vadFrameDurationMs: Int = 20,
+    val minSpeechDurationMs: Int = 80,
 ) {
     init {
         require(inputSampleRateHz > 0) { "inputSampleRateHz must be positive." }
@@ -20,6 +21,9 @@ data class AudioPipelineConfig(
         require(channelCount == 1) { "Only mono PCM16 is supported in v1." }
         require(vadFrameDurationMs in setOf(10, 20, 30)) {
             "vadFrameDurationMs must be one of 10, 20, or 30 milliseconds."
+        }
+        require(minSpeechDurationMs > 0) {
+            "minSpeechDurationMs must be positive."
         }
     }
 }
@@ -31,20 +35,22 @@ enum class VadMode(internal val nativeValue: Int) {
     VERY_AGGRESSIVE(3),
 }
 
-data class VadFrameResult(
-    val frameIndex: Long,
-    val isSpeech: Boolean,
-)
-
-data class AudioPipelineChunkResult(
+data class AudioChunkResult(
     val resampledOutput: ShortArray,
-    val vadFrames: List<VadFrameResult>,
-    val discardedTrailingInputSamples: Int,
+    // Speech frames detected while processing this chunk only.
+    val hasSpeech: Boolean,
+    // Count of speech-positive VAD frames detected in this chunk only.
+    val speechFrameCount: Int,
 )
 
-class AudioPipelineSession private constructor(
+/**
+ * Stateful streaming pipeline for repeated PCM16 mono chunks.
+ *
+ * This class is not thread-safe. Callers should use one pipeline instance per audio stream.
+ */
+class AudioPipeline private constructor(
     private val bridge: NativeAudioPipelineBridge,
-    nativeHandle: Long,
+    private var nativeHandle: Long,
 ) : Closeable {
     constructor(config: AudioPipelineConfig) : this(config, JniAudioPipelineBridge)
 
@@ -53,55 +59,51 @@ class AudioPipelineSession private constructor(
         bridge: NativeAudioPipelineBridge,
     ) : this(
         bridge = bridge,
-        nativeHandle = bridge.createSession(config),
+        nativeHandle = createNativeHandle(bridge, config),
     )
 
-    private var nativeHandle: Long = 0L
     private var closed = false
 
-    fun processPcm16(input: ShortArray): AudioPipelineChunkResult {
+    fun processAndDetect(input: ShortArray): AudioChunkResult {
         ensureOpen()
         if (input.isEmpty()) {
-            return AudioPipelineChunkResult(
+            return AudioChunkResult(
                 resampledOutput = shortArrayOf(),
-                vadFrames = emptyList(),
-                discardedTrailingInputSamples = 0,
+                hasSpeech = false,
+                speechFrameCount = 0,
             )
         }
-        return bridge.process(nativeHandle, input).toPublicResult()
-    }
-
-    fun flush(): AudioPipelineChunkResult {
-        ensureOpen()
-        return bridge.flush(nativeHandle).toPublicResult()
+        return bridge.processAndDetect(nativeHandle, input).toPublicResult()
     }
 
     override fun close() {
         if (closed) {
             return
         }
-        bridge.close(nativeHandle)
-        nativeHandle = 0L
+        if (nativeHandle != 0L) {
+            bridge.close(nativeHandle)
+            nativeHandle = 0L
+        }
         closed = true
     }
 
     private fun ensureOpen() {
-        check(!closed) { "AudioPipelineSession has already been closed." }
+        check(!closed) { "AudioPipeline has already been closed." }
     }
 }
 
-private fun NativeChunkResult.toPublicResult(): AudioPipelineChunkResult {
-    require(frameIndices.size == speechFlags.size) {
-        "NativeChunkResult frame index and speech flag counts must match."
-    }
-    return AudioPipelineChunkResult(
-        resampledOutput = resampledOutput,
-        vadFrames = frameIndices.indices.map { index ->
-            VadFrameResult(
-                frameIndex = frameIndices[index],
-                isSpeech = speechFlags[index],
-            )
-        },
-        discardedTrailingInputSamples = discardedTrailingInputSamples,
-    )
+private fun createNativeHandle(
+    bridge: NativeAudioPipelineBridge,
+    config: AudioPipelineConfig,
+): Long {
+    val handle = bridge.createPipeline(config)
+    check(handle != 0L) { "Native pipeline creation returned a null handle." }
+    return handle
 }
+
+private fun NativeChunkResult.toPublicResult(): AudioChunkResult =
+    AudioChunkResult(
+        resampledOutput = resampledOutput,
+        hasSpeech = hasSpeech,
+        speechFrameCount = speechFrameCount,
+    )

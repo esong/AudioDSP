@@ -15,7 +15,8 @@ class RecordingUiStateReducerTest {
                     bufferIndex = 1,
                     capturedAt = "12:00:00",
                     vadTriggered = true,
-                    amplitudeLevel = 1800,
+                    speechFrameCount = 4,
+                    resampledSampleCount = 16_000,
                 ),
             ),
         )

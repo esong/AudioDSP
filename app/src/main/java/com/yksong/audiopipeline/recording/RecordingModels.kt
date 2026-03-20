@@ -4,7 +4,8 @@ data class BufferResultEntry(
     val bufferIndex: Int,
     val capturedAt: String,
     val vadTriggered: Boolean,
-    val amplitudeLevel: Int,
+    val speechFrameCount: Int,
+    val resampledSampleCount: Int,
 )
 
 sealed interface RecordingStatus {

@@ -97,7 +97,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopRecording(status: RecordingStatus) {
-        recordingController?.stop(status)
+        recordingController?.release(status)
         recordingController = null
     }
 

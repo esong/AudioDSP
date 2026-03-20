@@ -28,6 +28,17 @@ class AudioPipelineConfigTest {
     }
 
     @Test
+    fun rejectsNonPositiveSpeechDuration() {
+        assertThrows(IllegalArgumentException::class.java) {
+            AudioPipelineConfig(
+                inputSampleRateHz = 48_000,
+                resampledOutputSampleRateHz = 16_000,
+                minSpeechDurationMs = 0,
+            )
+        }
+    }
+
+    @Test
     fun acceptsDefaultMonoConfig() {
         val config = AudioPipelineConfig(
             inputSampleRateHz = 48_000,
@@ -36,5 +47,6 @@ class AudioPipelineConfigTest {
 
         assertEquals(VadMode.BALANCED, config.vadMode)
         assertEquals(20, config.vadFrameDurationMs)
+        assertEquals(80, config.minSpeechDurationMs)
     }
 }

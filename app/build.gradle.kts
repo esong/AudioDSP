@@ -6,6 +6,7 @@ plugins {
 
 android {
     namespace = "com.yksong.audiopipeline"
+    ndkVersion = "28.1.13356709"
     compileSdk {
         version = release(36)
     }

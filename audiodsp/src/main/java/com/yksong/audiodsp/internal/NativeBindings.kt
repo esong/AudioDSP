@@ -4,17 +4,14 @@ import com.yksong.audiodsp.AudioPipelineConfig
 
 internal data class NativeChunkResult(
     val resampledOutput: ShortArray,
-    val frameIndices: LongArray,
-    val speechFlags: BooleanArray,
-    val discardedTrailingInputSamples: Int,
+    val hasSpeech: Boolean,
+    val speechFrameCount: Int,
 )
 
 internal interface NativeAudioPipelineBridge {
-    fun createSession(config: AudioPipelineConfig): Long
+    fun createPipeline(config: AudioPipelineConfig): Long
 
-    fun process(handle: Long, input: ShortArray): NativeChunkResult
-
-    fun flush(handle: Long): NativeChunkResult
+    fun processAndDetect(handle: Long, input: ShortArray): NativeChunkResult
 
     fun close(handle: Long)
 }
@@ -24,37 +21,34 @@ internal object JniAudioPipelineBridge : NativeAudioPipelineBridge {
         System.loadLibrary("audiodsp")
     }
 
-    override fun createSession(config: AudioPipelineConfig): Long =
-        nativeCreateSession(
+    override fun createPipeline(config: AudioPipelineConfig): Long =
+        nativeCreatePipeline(
             inputSampleRateHz = config.inputSampleRateHz,
             outputSampleRateHz = config.resampledOutputSampleRateHz,
             vadMode = config.vadMode.nativeValue,
             vadFrameDurationMs = config.vadFrameDurationMs,
+            minSpeechDurationMs = config.minSpeechDurationMs,
         )
 
-    override fun process(handle: Long, input: ShortArray): NativeChunkResult =
-        nativeProcess(handle, input)
-
-    override fun flush(handle: Long): NativeChunkResult =
-        nativeFlush(handle)
+    override fun processAndDetect(handle: Long, input: ShortArray): NativeChunkResult =
+        nativeProcessAndDetect(handle, input)
 
     override fun close(handle: Long) {
         nativeClose(handle)
     }
 
-    private external fun nativeCreateSession(
+    private external fun nativeCreatePipeline(
         inputSampleRateHz: Int,
         outputSampleRateHz: Int,
         vadMode: Int,
         vadFrameDurationMs: Int,
+        minSpeechDurationMs: Int,
     ): Long
 
-    private external fun nativeProcess(
+    private external fun nativeProcessAndDetect(
         handle: Long,
         input: ShortArray,
     ): NativeChunkResult
-
-    private external fun nativeFlush(handle: Long): NativeChunkResult
 
     private external fun nativeClose(handle: Long)
 }
