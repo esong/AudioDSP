@@ -1,7 +1,9 @@
 import org.gradle.api.file.DuplicatesStrategy
-import org.gradle.api.file.RelativePath
-import org.gradle.api.tasks.Sync
+import org.gradle.api.tasks.Copy
+import org.gradle.api.tasks.bundling.Zip
 import java.io.File
+import java.math.BigDecimal
+import java.math.RoundingMode
 
 plugins {
     alias(libs.plugins.android.library)
@@ -64,62 +66,76 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
 }
 
-fun latestNativeArtifacts(root: File, libraryName: String): List<File> =
-    root
-        .walkTopDown()
-        .filter { it.isFile && it.name == libraryName }
-        .groupBy { it.parentFile.name }
-        .mapNotNull { (_, files) -> files.maxByOrNull(File::lastModified) }
-        .sortedBy { it.parentFile.name }
+fun Project.aarOutput(buildType: String) =
+    layout.buildDirectory.file("outputs/aar/${project.name}-$buildType.aar")
 
-tasks.register<Sync>("stageNativeArtifacts") {
+fun formatDeliverySizeReport(debugAar: File, releaseAar: File): String {
+    val debugSize = debugAar.length()
+    val releaseSize = releaseAar.length()
+    val deltaBytes = debugSize - releaseSize
+    val deltaPercent =
+        if (debugSize == 0L) {
+            0.0
+        } else {
+            (deltaBytes.toDouble() / debugSize.toDouble()) * 100.0
+        }
+    val roundedDeltaPercent =
+        BigDecimal.valueOf(deltaPercent).setScale(2, RoundingMode.HALF_UP).toPlainString()
+
+    return buildString {
+        appendLine("debug-unstripped AAR size (bytes): $debugSize")
+        appendLine("release-stripped AAR size (bytes): $releaseSize")
+        appendLine("absolute byte delta: $deltaBytes")
+        appendLine("percentage delta (vs debug-unstripped): $roundedDeltaPercent%")
+    }
+}
+
+val deliveryOutputDirectory = layout.buildDirectory.dir("outputs/aar-comparison")
+val deliveryReportFile = layout.buildDirectory.file("outputs/aar-comparison/size-report.txt")
+val debugUnstrippedJniDirectory =
+    layout.buildDirectory.dir("intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib")
+
+val exportDebugUnstrippedAar =
+    tasks.register<Zip>("exportDebugUnstrippedAar") {
+        group = "build"
+        description = "Exports a debug AAR with unstripped JNI libraries."
+        dependsOn("assembleDebug")
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+        archiveFileName.set("${project.name}-debug-unstripped.aar")
+        destinationDirectory.set(deliveryOutputDirectory)
+
+        from({ zipTree(aarOutput("debug").get().asFile) }) {
+            exclude("jni/**/libaudiodsp.so")
+        }
+
+        from(debugUnstrippedJniDirectory) {
+            include("**/libaudiodsp.so")
+            into("jni")
+        }
+    }
+
+val exportReleaseStrippedAar =
+    tasks.register<Copy>("exportReleaseStrippedAar") {
+        group = "build"
+        description = "Exports the stripped release AAR with a stable delivery name."
+        dependsOn("assembleRelease")
+        into(deliveryOutputDirectory)
+        from(aarOutput("release"))
+        rename { "${project.name}-release-stripped.aar" }
+    }
+
+tasks.register("exportDeliveryAars") {
     group = "build"
-    description = "Stages debug and release libaudiodsp.so artifacts with stable paths."
-    dependsOn("assembleDebug", ":app:assembleRelease")
-    duplicatesStrategy = DuplicatesStrategy.FAIL
-    into(layout.buildDirectory.dir("outputs/native-artifacts"))
+    description = "Exports debug-unstripped and release-stripped AAR deliverables."
+    dependsOn(exportDebugUnstrippedAar, exportReleaseStrippedAar)
+    outputs.file(deliveryReportFile)
 
-    from(
-        providers.provider {
-            latestNativeArtifacts(
-                layout.buildDirectory.dir("intermediates/cxx/Debug").get().asFile,
-                "libaudiodsp.so",
-            )
-        }
-    ) {
-        eachFile {
-            val abi = file.parentFile.name
-            relativePath = RelativePath(true, "debug", "unstripped", abi, name)
-        }
-    }
+    doLast {
+        val debugAar = deliveryOutputDirectory.get().file("${project.name}-debug-unstripped.aar").asFile
+        val releaseAar = deliveryOutputDirectory.get().file("${project.name}-release-stripped.aar").asFile
+        val reportFile = deliveryReportFile.get().asFile
 
-    from(
-        providers.provider {
-            latestNativeArtifacts(
-                layout.buildDirectory.dir("intermediates/cxx/RelWithDebInfo").get().asFile,
-                "libaudiodsp.so",
-            )
-        }
-    ) {
-        eachFile {
-            val abi = file.parentFile.name
-            relativePath = RelativePath(true, "release", "unstripped", abi, name)
-        }
-    }
-
-    from(
-        providers.provider {
-            latestNativeArtifacts(
-                project(":app").layout.buildDirectory.dir(
-                    "intermediates/stripped_native_libs/release/stripReleaseDebugSymbols/out/lib"
-                ).get().asFile,
-                "libaudiodsp.so",
-            )
-        }
-    ) {
-        eachFile {
-            val abi = file.parentFile.name
-            relativePath = RelativePath(true, "release", "stripped", abi, name)
-        }
+        reportFile.parentFile.mkdirs()
+        reportFile.writeText(formatDeliverySizeReport(debugAar, releaseAar))
     }
 }

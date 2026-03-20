@@ -22,4 +22,3 @@ dependencyResolutionManagement {
 rootProject.name = "AudioPipeline"
 include(":app")
 include(":audiodsp")
- 
