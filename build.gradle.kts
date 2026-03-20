@@ -5,3 +5,9 @@ plugins {
     alias(libs.plugins.kotlin.android) apply false
     alias(libs.plugins.kotlin.compose) apply false
 }
+
+tasks.register("exportNativeArtifacts") {
+    group = "build"
+    description = "Builds and stages debug/release libaudiodsp.so artifacts."
+    dependsOn(":audiodsp:stageNativeArtifacts")
+}

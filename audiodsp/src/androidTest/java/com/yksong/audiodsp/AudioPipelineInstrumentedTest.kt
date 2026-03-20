@@ -1,10 +1,13 @@
 package com.yksong.audiodsp
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.lang.reflect.InvocationTargetException
 import kotlin.math.abs
 
 @RunWith(AndroidJUnit4::class)
@@ -61,6 +64,52 @@ class AudioPipelineInstrumentedTest {
         }
     }
 
+    @Test
+    fun invalidNativeCreateConfigMapsToIllegalArgumentException() {
+        val failure =
+            assertThrows(InvocationTargetException::class.java) {
+                invokeBridgeMethod(
+                    name = "nativeCreatePipeline",
+                    parameterTypes =
+                        arrayOf(
+                            Int::class.javaPrimitiveType!!,
+                            Int::class.javaPrimitiveType!!,
+                            Int::class.javaPrimitiveType!!,
+                            Int::class.javaPrimitiveType!!,
+                            Int::class.javaPrimitiveType!!,
+                        ),
+                    16_000,
+                    16_000,
+                    1,
+                    25,
+                    80,
+                )
+            }
+
+        assertTrue(failure.cause is IllegalArgumentException)
+        assertEquals("Unsupported VAD frame duration", failure.cause?.message)
+    }
+
+    @Test
+    fun nullNativeHandleMapsToIllegalArgumentException() {
+        val failure =
+            assertThrows(InvocationTargetException::class.java) {
+                invokeBridgeMethod(
+                    name = "nativeProcessAndDetect",
+                    parameterTypes =
+                        arrayOf(
+                            Long::class.javaPrimitiveType!!,
+                            ShortArray::class.java,
+                        ),
+                    0L,
+                    shortArrayOf(1, 2, 3),
+                )
+            }
+
+        assertTrue(failure.cause is IllegalArgumentException)
+        assertEquals("AudioPipeline handle is null", failure.cause?.message)
+    }
+
     private fun generateSpeechLikePcm16(sampleCount: Int): ShortArray {
         val samples = ShortArray(sampleCount)
         for (index in 0 until sampleCount) {
@@ -79,5 +128,18 @@ class AudioPipelineInstrumentedTest {
                 .toShort()
         }
         return samples
+    }
+
+    private fun invokeBridgeMethod(
+        name: String,
+        parameterTypes: Array<Class<*>>,
+        vararg args: Any,
+    ): Any? {
+        val bridgeClass = Class.forName("com.yksong.audiodsp.internal.JniAudioPipelineBridge")
+        val instance = bridgeClass.getDeclaredField("INSTANCE").get(null)
+        val method = bridgeClass.getDeclaredMethod(name, *parameterTypes)
+
+        method.isAccessible = true
+        return method.invoke(instance, *args)
     }
 }
