@@ -70,7 +70,6 @@ add_library(webrtc_vad STATIC
     ${WEBRTC_VAD_DIR}/common_audio/vad/vad_filterbank.c
     ${WEBRTC_VAD_DIR}/common_audio/vad/vad_gmm.c
     ${WEBRTC_VAD_DIR}/common_audio/vad/vad_sp.c
-    ${WEBRTC_VAD_DIR}/common_audio/vad/webrtc_vad.c
 )
 target_include_directories(webrtc_vad PRIVATE
     ${WEBRTC_COMPAT_DIR}
@@ -80,6 +79,7 @@ target_compile_options(webrtc_vad PRIVATE -w)
 configure_release_size_flags(webrtc_vad)
 
 add_library(audiodsp SHARED
+    audiodsp_vad.c
     audio_pipeline_jni.c
     audio_pipeline_session.c
 )

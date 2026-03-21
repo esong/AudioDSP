@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "common_audio/vad/include/webrtc_vad.h"
+#include "audiodsp_vad.h"
 #include "speex_resampler.h"
 
 enum {
@@ -15,10 +15,10 @@ static const char* kAllocationFailedMessage =
     "AudioPipelineSession allocation failed";
 static const char* kResamplerStalledMessage =
     "resampler made no forward progress";
-static const char* kVadCreateFailedMessage = "WebRtcVad_Create failed";
-static const char* kVadInitFailedMessage = "WebRtcVad_Init failed";
-static const char* kVadSetModeFailedMessage = "WebRtcVad_set_mode failed";
-static const char* kVadProcessFailedMessage = "WebRtcVad_Process failed";
+static const char* kVadCreateFailedMessage = "AudiodspVad_Create failed";
+static const char* kVadInitFailedMessage = "AudiodspVad_Init failed";
+static const char* kVadSetModeFailedMessage = "AudiodspVad_SetMode failed";
+static const char* kVadProcessFailedMessage = "AudiodspVad_Process16k failed";
 static const char* kInvalidMinSpeechDurationMessage =
     "minSpeechDurationMs must be positive";
 static const char* kUnsupportedVadFrameDurationMessage =
@@ -37,7 +37,7 @@ struct AudioPipelineSession {
   int required_speech_frame_count;
   SpeexResamplerState* output_resampler;
   SpeexResamplerState* vad_resampler;
-  VadInst* vad;
+  AudiodspVad* vad;
   AudioSampleBuffer vad_buffer;
 };
 
@@ -285,18 +285,18 @@ static void DestroyResampler(SpeexResamplerState* state) {
   }
 }
 
-static NativeStatus CreateVad(int vad_mode, VadInst** vad_out) {
-  *vad_out = WebRtcVad_Create();
+static NativeStatus CreateVad(int vad_mode, AudiodspVad** vad_out) {
+  *vad_out = AudiodspVad_Create();
   if (*vad_out == NULL) {
     return RuntimeStatus(kVadCreateFailedMessage);
   }
-  if (WebRtcVad_Init(*vad_out) != 0) {
-    WebRtcVad_Free(*vad_out);
+  if (AudiodspVad_Init(*vad_out) != 0) {
+    AudiodspVad_Destroy(*vad_out);
     *vad_out = NULL;
     return RuntimeStatus(kVadInitFailedMessage);
   }
-  if (WebRtcVad_set_mode(*vad_out, vad_mode) != 0) {
-    WebRtcVad_Free(*vad_out);
+  if (AudiodspVad_SetMode(*vad_out, vad_mode) != 0) {
+    AudiodspVad_Destroy(*vad_out);
     *vad_out = NULL;
     return RuntimeStatus(kVadSetModeFailedMessage);
   }
@@ -310,7 +310,7 @@ static void AudioPipelineSession_Release(AudioPipelineSession* session) {
   DestroyResampler(session->output_resampler);
   DestroyResampler(session->vad_resampler);
   if (session->vad != NULL) {
-    WebRtcVad_Free(session->vad);
+    AudiodspVad_Destroy(session->vad);
   }
   AudioSampleBuffer_Destroy(&session->vad_buffer);
 }
@@ -347,8 +347,7 @@ NativeStatus AudioPipelineSession_Create(int input_sample_rate_hz,
       (min_speech_duration_ms + vad_frame_duration_ms - 1) /
       vad_frame_duration_ms;
 
-  if (WebRtcVad_ValidRateAndFrameLength(kVadWorkingSampleRateHz,
-                                        session->vad_frame_sample_count) != 0) {
+  if (!AudiodspVad_IsValid16kFrameLength(session->vad_frame_sample_count)) {
     free(session);
     return InvalidArgumentStatus(kUnsupportedVadFrameDurationMessage);
   }
@@ -430,9 +429,8 @@ NativeStatus AudioPipelineSession_ProcessAndDetect(
   }
 
   while (session->vad_buffer.size >= session->vad_frame_sample_count) {
-    int vad_value = WebRtcVad_Process(
-        session->vad, kVadWorkingSampleRateHz, session->vad_buffer.data,
-        session->vad_frame_sample_count);
+    int vad_value = AudiodspVad_Process16k(
+        session->vad, session->vad_buffer.data, session->vad_frame_sample_count);
     if (vad_value < 0) {
       AudioSampleBuffer_Reset(&result_out->resampled_output);
       return RuntimeStatus(kVadProcessFailedMessage);
